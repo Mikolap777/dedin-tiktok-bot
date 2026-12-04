@@ -39,3 +39,11 @@ Telegram: @Dedin_bot
 - Чтобы проверить отправку, отправь /start ещё раз и вручную запусти workflow.
 
 Не отправляй токен бота в переписку и не добавляй его в исходный код.
+
+
+ОБНОВЛЕНИЕ ПОСЛЕ ОШИБКИ TELEGRAM 409
+В GitHub Secrets должны быть два секрета:
+- BOT_TOKEN — токен от BotFather
+- CHAT_ID — числовой Telegram ID пользователя, полученный через @userinfobot
+
+Новая версия не вызывает getUpdates и не использует long polling. Сначала открой @Dedin_bot и отправь /start, затем добавь CHAT_ID в Secrets.

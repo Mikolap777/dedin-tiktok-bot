@@ -9,6 +9,7 @@ import requests
 
 USERNAME = os.getenv("TIKTOK_USERNAME", "teto_2008_31").lstrip("@")
 BOT_TOKEN = os.environ["BOT_TOKEN"]
+CHAT_ID = os.environ["CHAT_ID"]
 STATE_PATH = Path("state.json")
 API = "https://www.tiktok.com/api/repost/item_list/"
 PROFILE = f"https://www.tiktok.com/@{USERNAME}"
@@ -21,7 +22,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 def load_state():
     if STATE_PATH.exists():
         return json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    return {"seen": [], "chat_id": None, "update_id": 0, "initialized": False}
+    return {"seen": [], "initialized": False}
 
 
 def save_state(state):
@@ -35,23 +36,6 @@ def tg(method, **kwargs):
     if not data.get("ok"):
         raise RuntimeError(f"Telegram API: {data}")
     return data["result"]
-
-
-def discover_chat(state):
-    updates = tg("getUpdates", offset=state.get("update_id", 0) + 1, timeout=0)
-    for update in updates:
-        state["update_id"] = max(state.get("update_id", 0), update["update_id"])
-        msg = update.get("message") or update.get("edited_message")
-        if not msg:
-            continue
-        text = (msg.get("text") or "").strip()
-        if text.startswith("/start"):
-            state["chat_id"] = msg["chat"]["id"]
-            tg("sendMessage", chat_id=state["chat_id"],
-               text=f"Готово! Буду отслеживать репосты @{USERNAME}. "
-                    "Первый запуск запоминает текущие репосты; новые буду присылать видео.")
-            logging.info("Telegram chat connected")
-    return state
 
 
 def get_reposts():
@@ -123,39 +107,36 @@ def send_video(chat_id, item):
 
 
 def main():
+    chat_id = CHAT_ID
     state = load_state()
-    state = discover_chat(state)
-    if not state.get("chat_id"):
-        logging.info("Ожидаю /start в @Dedin_bot. После /start запусти workflow вручную.")
-        save_state(state)
-        return
 
+    # First run only records the currently visible reposts; it does not spam old videos.
     items = get_reposts()
     current = [str(x.get("id")) for x in items if x.get("id")]
     if not state.get("initialized"):
         state["seen"] = current
         state["initialized"] = True
-        tg("sendMessage", chat_id=state["chat_id"],
-           text=f"Мониторинг включён. Запомнил {len(current)} существующих репостов. "
-                "Буду присылать только новые.")
+        tg("sendMessage", chat_id=chat_id,
+           text=f"Мониторинг включён для @{USERNAME}. Запомнил {len(current)} существующих репостов. "
+                "Новые репосты буду проверять автоматически.")
         save_state(state)
         return
 
     seen = set(state.get("seen", []))
     new_items = [x for x in items if str(x.get("id")) not in seen]
-    # Oldest first, so several new reposts arrive in chronological order.
     for item in reversed(new_items):
+        video_id = str(item.get("id", ""))
         try:
-            send_video(state["chat_id"], item)
-            seen.add(str(item["id"]))
+            send_video(chat_id, item)
+            seen.add(video_id)
         except Exception as e:
-            logging.exception("Не удалось обработать видео %s", item.get("id"))
+            logging.exception("Не удалось обработать видео %s", video_id)
             author = (item.get("author") or {}).get("uniqueId", "")
-            link = f"https://www.tiktok.com/@{author}/video/{item.get('id')}"
-            tg("sendMessage", chat_id=state["chat_id"],
+            link = f"https://www.tiktok.com/@{author}/video/{video_id}"
+            tg("sendMessage", chat_id=chat_id,
                text=f"Не смог отправить видео автоматически: {e}\nСсылка: {link}")
-            # Do not mark failed videos as seen: next run can retry.
-    state["seen"] = list(seen)[:500]
+            # Failed items are not marked as seen and can be retried next run.
+    state["seen"] = list(seen)[-500:]
     save_state(state)
     logging.info("Проверено %d репостов; новых: %d", len(items), len(new_items))
 
